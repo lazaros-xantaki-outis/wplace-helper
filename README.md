@@ -2,7 +2,7 @@
 
 A browser extension and userscript for [wplace.live](https://wplace.live) that places **pending** pixels:
 
-- **Template**: load an image (and set its top-left point) or a `.wplace` file, which also keeps the position. Only missing or wrong pixels are placed.
+- **Template**: load an image (and set its top-left point) or a `.wplace` file, which also keeps the position and is read the way wplace.live reads it (same scaling, same color matching). Only missing or wrong pixels are placed.
 - **Checkerboard**: fills an area (points A–B) with a checkerboard in a color of your choice, picking the parity automatically.
 
 You press **Paint** yourself to submit them.

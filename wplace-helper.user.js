@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Wplace Helper (checkerboard + template)
 // @namespace    https://github.com/lazaros-xantaki-outis
-// @version      0.2.1
+// @version      0.3.0
 // @description  Places pending pixels on wplace.live: a checkerboard in a color of your choice, or a template from an image. You press Paint to submit them.
 // @author       lazaros-xantaki-outis
 // @match        https://wplace.live/*
@@ -80,11 +80,12 @@
     };
 
     // ---------- Settings (stored in localStorage) ----------
+    const saved = (() => { try { return JSON.parse(localStorage.getItem('wph') || '{}'); } catch { return {}; } })();
     const S = Object.assign({
       tab: 'checker', color: 9, parity: 'auto', onlyEmpty: false, A: null, B: null,
-      tl: null, tplData: null, opacity: 0.5, preview: true, premium: false,
+      tl: null, tplData: null, tplMeta: null, opacity: 0.5, preview: true, premium: false,
       perRound: '', delay: 25, collapsed: false,
-    }, (() => { try { return JSON.parse(localStorage.getItem('wph') || '{}'); } catch { return {}; } })());
+    }, saved);
     const save = () => {
       try { localStorage.setItem('wph', JSON.stringify(S)); }
       catch { const d = S.tplData; S.tplData = null; try { localStorage.setItem('wph', JSON.stringify(S)); } catch {} S.tplData = d; }
@@ -126,43 +127,146 @@
     }
 
     // ---------- Template ----------
-    let tpl = null; // {w,h,idx:Int16Array, img:HTMLCanvasElement}
-    function nearest(r, g, b, allowPremium) {
-      let best = null, bd = Infinity;
-      for (const c of PALETTE) {
-        if (c.premium && !allowPremium) continue;
-        const d = (c.rgb[0] - r) ** 2 + (c.rgb[1] - g) ** 2 + (c.rgb[2] - b) ** 2;
-        if (d < bd) { bd = d; best = c; }
-      }
-      return best.id;
-    }
-    function buildTemplate(dataURL) {
-      return new Promise((res, rej) => {
-        const im = new Image();
-        im.onload = () => {
-          const w = im.naturalWidth, h = im.naturalHeight;
-          if (w * h > 4_000_000) return rej(new Error('The image is too large (' + w + '×' + h + ')'));
-          const cv = document.createElement('canvas');
-          cv.width = w; cv.height = h;
-          const ctx = cv.getContext('2d');
-          ctx.drawImage(im, 0, 0);
-          const d = ctx.getImageData(0, 0, w, h);
-          const idx = new Int16Array(w * h);
-          for (let i = 0; i < w * h; i++) {
-            const r = d.data[i * 4], g = d.data[i * 4 + 1], b = d.data[i * 4 + 2], a = d.data[i * 4 + 3];
-            if (a < 128 || (r === 0xde && g === 0xfa && b === 0xce)) { idx[i] = -1; d.data[i * 4 + 3] = 0; continue; }
-            const exact = BY_RGB.get(r + ',' + g + ',' + b);
-            const id = exact && (S.premium || !exact.premium) ? exact.id : nearest(r, g, b, S.premium);
-            idx[i] = id;
-            const c = BY_ID.get(id).rgb;
-            d.data[i * 4] = c[0]; d.data[i * 4 + 1] = c[1]; d.data[i * 4 + 2] = c[2]; d.data[i * 4 + 3] = 255;
+    let tpl = null; // {w,h,idx:Int16Array (color id per MAP cell, -1 = transparent), img, exact}
+    // <CORE> Reads templates the way wplace.live does. A .wplace file holds the ORIGINAL picture, not the final pixels:
+    // scale to the cells of bounds (floor(i*src/dst)), alpha < 16 = transparent, match colors with colorMetric, optional dithering.
+    const toLab = (r, g, b) => {
+      const l = (v) => { v /= 255; return v > 0.04045 ? ((v + 0.055) / 1.055) ** 2.4 : v / 12.92; };
+      const f = (t) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+      r = l(r); g = l(g); b = l(b);
+      const x = f((r * 0.4124 + g * 0.3576 + b * 0.1805) / 0.95047), y = f(r * 0.2126 + g * 0.7152 + b * 0.0722);
+      const z = f((r * 0.0193 + g * 0.1192 + b * 0.9505) / 1.08883);
+      return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+    };
+    const METRICS = {
+      compuphase(p, q) {
+        const m = (p[0] + q[0]) / 2, r = p[0] - q[0], g = p[1] - q[1], b = p[2] - q[2];
+        return (2 + m / 256) * r * r + 4 * g * g + (2 + (255 - m) / 256) * b * b;
+      },
+      lab(p, q) { // CIE94
+        const l = p[0] - q[0], a = p[1] - q[1], b = p[2] - q[2], c = Math.sqrt(p[1] * p[1] + p[2] * p[2]);
+        const dc = c - Math.sqrt(q[1] * q[1] + q[2] * q[2]), dh = Math.max(0, a * a + b * b - dc * dc);
+        return l * l + (dc / (1 + 0.045 * c)) ** 2 + dh / (1 + 0.015 * c) ** 2;
+      },
+      ciede2000(p, q) {
+        const PI2 = 2 * Math.PI, rad = Math.PI / 180, K = 25 ** 7;
+        const ang = (b, a) => { const h = Math.atan2(b, a); return h < 0 ? h + PI2 : h; };
+        const m7 = ((Math.hypot(p[1], p[2]) + Math.hypot(q[1], q[2])) / 2) ** 7, G = 0.5 * (1 - Math.sqrt(m7 / (m7 + K)));
+        const a1 = (1 + G) * p[1], a2 = (1 + G) * q[1], c1 = Math.hypot(a1, p[2]), c2 = Math.hypot(a2, q[2]), prod = c1 * c2;
+        const h1 = c1 ? ang(p[2], a1) : 0, h2 = c2 ? ang(q[2], a2) : 0;
+        let dh = 0; if (prod) { dh = h2 - h1; if (dh > Math.PI) dh -= PI2; else if (dh < -Math.PI) dh += PI2; }
+        const dH = prod ? 2 * Math.sqrt(prod) * Math.sin(dh / 2) : 0, L = (p[0] + q[0]) / 2, C = (c1 + c2) / 2;
+        let H = h1 + h2; if (prod) H = Math.abs(h1 - h2) > Math.PI ? (H < PI2 ? (H + PI2) / 2 : (H - PI2) / 2) : H / 2;
+        const T = 1 - 0.17 * Math.cos(H - 30 * rad) + 0.24 * Math.cos(2 * H) + 0.32 * Math.cos(3 * H + 6 * rad) - 0.2 * Math.cos(4 * H - 63 * rad);
+        const th = 30 * rad * Math.exp(-(((H - 275 * rad) / (25 * rad)) ** 2)), C7 = C ** 7;
+        const R = -Math.sin(2 * th) * 2 * Math.sqrt(C7 / (C7 + K)), L5 = (L - 50) ** 2;
+        const x = (q[0] - p[0]) / (1 + 0.015 * L5 / Math.sqrt(20 + L5)), y = (c2 - c1) / (1 + 0.045 * C), z = dH / (1 + 0.015 * C * T);
+        return Math.max(0, x * x + y * y + z * z + R * y * z);
+      },
+    };
+    // src: {data,width,height} RGBA -> Int16Array, color id per cell
+    function quantize(src, w, h, opt) {
+      const metric = METRICS[opt.metric] ? opt.metric : 'lab', dist = METRICS[metric];
+      const conv = metric === 'compuphase' ? (r, g, b) => [r, g, b] : toLab;
+      const pal = PALETTE.filter(c => opt.ids.includes(c.id)).map(c => ({ id: c.id, rgb: c.rgb, v: conv(...c.rgb) }));
+      const cache = new Map(), idx = new Int16Array(w * h).fill(-1), S0 = src.data, sw = src.width, sh = src.height;
+      const pick = (r, g, b) => {
+        const k = (r << 16) | (g << 8) | b; let best = cache.get(k);
+        if (best) return best;
+        const p = conv(r, g, b); let bd = Infinity;
+        for (const c of pal) { const d = dist(p, c.v); if (d < bd) { bd = d; best = c; } }
+        cache.set(k, best); return best;
+      };
+      const clamp = (v) => Math.min(255, Math.max(0, Math.round(v)));
+      let cur = new Float32Array(w * 3), nxt = new Float32Array(w * 3);
+      for (let y = 0; y < h; y++) {
+        const sy = Math.min(Math.floor(y * sh / h), sh - 1);
+        const t = cur; cur = nxt; nxt = t; nxt.fill(0);
+        for (let x = 0; x < w; x++) {
+          const i = (sy * sw + Math.min(Math.floor(x * sw / w), sw - 1)) * 4;
+          if (S0[i + 3] < 16) continue;
+          if (!opt.dither) { idx[y * w + x] = pick(S0[i], S0[i + 1], S0[i + 2]).id; continue; }
+          const j = x * 3, p = [clamp(S0[i] + cur[j]), clamp(S0[i + 1] + cur[j + 1]), clamp(S0[i + 2] + cur[j + 2])];
+          const c = pick(...p); idx[y * w + x] = c.id;
+          for (let k = 0; k < 3; k++) {
+            const e = p[k] - c.rgb[k];
+            if (x + 1 < w) { cur[j + 3 + k] += 7 / 16 * e; nxt[j + 3 + k] += 1 / 16 * e; }
+            if (x > 0) nxt[j - 3 + k] += 3 / 16 * e;
+            nxt[j + k] += 5 / 16 * e;
           }
-          ctx.putImageData(d, 0, 0);
-          res({ w, h, idx, img: cv });
-        };
-        im.onerror = () => rej(new Error('Could not read the image'));
-        im.src = dataURL;
-      });
+        }
+      }
+      return idx;
+    }
+    // Raw RGBA from an 8-bit PNG (a canvas alters semi-transparent pixels). null if the format is not supported.
+    async function decodePNG(u8) {
+      const sig = [137, 80, 78, 71, 13, 10, 26, 10];
+      if (typeof DecompressionStream !== 'function' || sig.some((v, i) => u8[i] !== v)) return null;
+      const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), idat = [];
+      let w = 0, h = 0, type = 0, plte = null, trns = null;
+      for (let p = 8; p + 8 <= u8.length;) {
+        const len = dv.getUint32(p), name = String.fromCharCode(...u8.subarray(p + 4, p + 8)), d = u8.subarray(p + 8, p + 8 + len);
+        if (name === 'IHDR') { w = dv.getUint32(p + 8); h = dv.getUint32(p + 12); type = d[9]; if (d[8] !== 8 || d[12] !== 0) return null; }
+        else if (name === 'PLTE') plte = d; else if (name === 'tRNS') trns = d; else if (name === 'IDAT') idat.push(d); else if (name === 'IEND') break;
+        p += 12 + len;
+      }
+      const n = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[type];
+      if (!n || (trns && type !== 3)) return null;
+      const raw = new Uint8Array(await new Response(new Blob(idat).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer());
+      const st = w * n, px = new Uint8Array(st * h), out = new Uint8ClampedArray(w * h * 4);
+      if (raw.length < (st + 1) * h) return null;
+      for (let y = 0; y < h; y++) {
+        const f = raw[y * (st + 1)], o = y * st;
+        for (let x = 0; x < st; x++) {
+          const a = x >= n ? px[o + x - n] : 0, b = y ? px[o + x - st] : 0, c = y && x >= n ? px[o + x - st - n] : 0;
+          let v = 0;
+          if (f === 1) v = a; else if (f === 2) v = b; else if (f === 3) v = (a + b) >> 1;
+          else if (f === 4) { const pa = Math.abs(b - c), pb = Math.abs(a - c), pc = Math.abs(a + b - 2 * c); v = pa <= pb && pa <= pc ? a : pb <= pc ? b : c; }
+          px[o + x] = raw[y * (st + 1) + 1 + x] + v;
+        }
+      }
+      for (let i = 0, q = 0; i < w * h; i++, q += n) {
+        const c = px[q];
+        out.set(type === 3 ? [plte[c * 3], plte[c * 3 + 1], plte[c * 3 + 2], trns && c < trns.length ? trns[c] : 255]
+          : type < 3 ? (type === 2 ? [c, px[q + 1], px[q + 2], 255] : [c, c, c, 255])
+          : type === 4 ? [c, c, c, px[q + 1]] : [c, px[q + 1], px[q + 2], px[q + 3]], i * 4);
+      }
+      return { data: out, width: w, height: h };
+    }
+    // Position, size in cells and color settings from the .wplace JSON
+    function readMeta(d) {
+      const b = d.bounds;
+      if (d.canvas) throw new Error('This is a headquarters template, not a map template.');
+      if (!b || ![b.north, b.south, b.west, b.east].every(Number.isFinite)) throw new Error('The file has no position (bounds).');
+      const p = llToPx({ lat: b.north, lng: b.west }).map(Math.round), q = llToPx({ lat: b.south, lng: b.east }).map(Math.round);
+      const free = PALETTE.filter(c => !c.premium).map(c => c.id), t = d.templateColorIdxs;
+      const mode = d.colorPaletteMode || 'all';
+      return { x: p[0], y: p[1], w: q[0] - p[0], h: q[1] - p[1], metric: d.colorMetric || 'lab', dither: d.dithering === true,
+        legacy: d.useLegacyColors === true, unlocked: mode === 'unlocked',
+        ids: mode === 'free' ? free : mode === 'template' && t && t.length ? t : PALETTE.map(c => c.id) };
+    }
+    // </CORE>
+    async function readImage(dataURL, legacy) {
+      const u8 = Uint8Array.from(atob(dataURL.slice(dataURL.indexOf(',') + 1)), c => c.charCodeAt(0));
+      if (!legacy) { const r = await decodePNG(u8).catch(() => null); if (r) return r; }
+      const im = new Image();
+      await new Promise((ok, no) => { im.onload = ok; im.onerror = () => no(new Error('Could not read the image')); im.src = dataURL; });
+      const cv = document.createElement('canvas'); cv.width = im.naturalWidth; cv.height = im.naturalHeight;
+      const ctx = cv.getContext('2d'); ctx.drawImage(im, 0, 0);
+      return ctx.getImageData(0, 0, cv.width, cv.height);
+    }
+    // meta: from readMeta() for .wplace, null for a plain image (1 image pixel = 1 cell)
+    async function buildTemplate(dataURL, meta) {
+      const src = await readImage(dataURL, meta && meta.legacy);
+      const w = meta ? meta.w : src.width, h = meta ? meta.h : src.height;
+      if (!(w > 0 && h > 0)) throw new Error('Bad template size.');
+      if (w * h > 4_000_000) throw new Error('The template is too large (' + w + '×' + h + ')');
+      const idx = quantize(src, w, h, meta || { metric: 'lab', dither: false, ids: PALETTE.filter(c => S.premium || !c.premium).map(c => c.id) });
+      const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+      const ctx = cv.getContext('2d'), im = ctx.createImageData(w, h);
+      for (let i = 0; i < w * h; i++) if (idx[i] > 0) im.data.set([...BY_ID.get(idx[i]).rgb, 255], i * 4);
+      ctx.putImageData(im, 0, 0);
+      return { w, h, idx, img: cv, exact: !!meta };
     }
 
     // ---------- Page UI: colors, charges, Paint button ----------
@@ -180,11 +284,17 @@
       return all.find(e => getComputedStyle(e).backgroundColor === rgb) || null;
     }
     function charges() {
+      const num = (s) => +s.replace(/[^\d]/g, '');
+      const re = /(\d[\d,.\s]*?)\s*\/\s*(\d[\d,.]*)/;
+      // the page title reads "Wplace - 11 / 3606"; the Paint button no longer holds the count
+      const tm = /wplace/i.test(document.title) && document.title.match(re);
+      if (tm) return num(tm[1]);
+      // older layout: the count inside the Paint button
       for (const b of document.querySelectorAll('button')) {
         const t = b.textContent || '';
         if (!/paint/i.test(t)) continue;
-        const m = t.match(/(\d+)\s*\/\s*(\d+)/);
-        if (m) return +m[1];
+        const m = t.match(re);
+        if (m) return num(m[1]);
       }
       return null;
     }
@@ -246,17 +356,23 @@
       }
       return out;
     }
+    let premSkipped = 0;
+    const premNote = () => (S.tab === 'template' && premSkipped ? `\n⚠ ${premSkipped} cells need a premium color and are skipped (tick ★).` : '');
     async function todoTemplate() {
       if (!tpl) throw new Error('Load a template image.');
       if (!S.tl) throw new Error('Set the top-left point.');
       const [X0, Y0] = S.tl;
+      let skipped = 0;
       await loadTiles(X0, Y0, X0 + tpl.w - 1, Y0 + tpl.h - 1);
       const out = [];
       for (let y = 0; y < tpl.h; y++) for (let x = 0; x < tpl.w; x++) {
         const want = tpl.idx[y * tpl.w + x];
         if (want < 0) continue;
+        // a .wplace fixes the color: without premium the cell is skipped, never painted in another color
+        if (tpl.exact && !S.premium && BY_ID.get(want).premium) { skipped++; continue; }
         if (await colorAt(X0 + x, Y0 + y) !== want) out.push([X0 + x, Y0 + y, want]);
       }
+      premSkipped = skipped;
       return out;
     }
 
@@ -269,7 +385,7 @@
         const by = {};
         for (const [, , c] of t) by[c] = (by[c] || 0) + 1;
         log(`Remaining ${t.length}: ` + Object.entries(by).sort((a, b) => b[1] - a[1]).slice(0, 6)
-          .map(([c, n]) => `${BY_ID.get(+c).name} ${n}`).join(', '));
+          .map(([c, n]) => `${BY_ID.get(+c).name} ${n}`).join(', ') + premNote());
       } catch (e) { log('✖ ' + e.message); }
     }
     async function run() {
@@ -280,7 +396,7 @@
         tiles.clear();
         let list = S.tab === 'checker' ? await todoChecker() : await todoTemplate();
         list = list.filter(([x, y]) => !pending.has(x + ',' + y));
-        if (!list.length) { log('Nothing left to place. 🎉'); return; }
+        if (!list.length) { log('Nothing left to place. 🎉' + premNote()); return; }
 
         const c = canvasEl(), W = c.clientWidth, H = c.clientHeight;
         const a = screenOf(list[0][0], list[0][1]), b = screenOf(list[0][0] + 1, list[0][1]);
@@ -445,22 +561,19 @@
         fr.onload = async () => {
           try {
             let place = null;
-            if (isImg) S.tplData = fr.result;
-            else {
+            let data = fr.result, meta = null;
+            if (!isImg) {
               const d = JSON.parse(fr.result);
-              const url = d && d.image && d.image.dataUrl, b = d && d.bounds;
-              if (!url) throw new Error('The file has no image (image.dataUrl).');
-              S.tplData = url;
-              if (b && isFinite(b.north) && isFinite(b.west)) {
-                const p = llToPx({ lat: +b.north, lng: +b.west });
-                place = [Math.round(p[0]), Math.round(p[1])];
-              }
+              data = d && d.image && d.image.dataUrl;
+              if (!data) throw new Error('The file has no image (image.dataUrl).');
+              meta = readMeta(d); place = [meta.x, meta.y];
               if (isFinite(d.opacity)) { S.opacity = +d.opacity; op.value = S.opacity; }
             }
-            tpl = await buildTemplate(S.tplData);
+            tpl = await buildTemplate(data, meta); S.tplData = data; S.tplMeta = meta;
             if (place) { S.tl = place; tlIn.value = fmt(...place); }
             save(); draw();
-            log(`Template ${tpl.w}×${tpl.h} loaded` + (place ? ` at ${fmt(...place)}.` : '.'));
+            log(`Template ${tpl.w}×${tpl.h} loaded` + (place ? ` at ${fmt(...place)}.` : '.') +
+              (meta && meta.unlocked ? '\n⚠ Palette "unlocked": the colors depend on the account, export the template with "all".' : ''));
           } catch (e) { log('✖ ' + e.message); }
         };
         if (isImg) fr.readAsDataURL(f); else fr.readAsText(f);
@@ -473,7 +586,7 @@
       op.addEventListener('input', () => { S.opacity = +op.value; save(); draw(); });
       const prem = el('input', { type: 'checkbox', onchange: async () => {
         S.premium = prem.checked; save();
-        if (S.tplData) { tpl = await buildTemplate(S.tplData); draw(); }
+        if (S.tplData) { tpl = await buildTemplate(S.tplData, S.tplMeta); draw(); }
       } });
       prem.checked = S.premium;
 
@@ -526,7 +639,9 @@
       cross = el('div', { id: 'wph-cross' });
       document.body.append(cross);
       setTab(S.tab);
-      if (S.tplData) buildTemplate(S.tplData).then(t => { tpl = t; draw(); }).catch(() => {});
+      // saved by an older version: scale and colors are unknown, the file is needed again
+      if (S.tplData && !('tplMeta' in saved)) { S.tplData = null; save(); setTimeout(() => log('Choose the .wplace file again (color reading changed).'), 5000); }
+      if (S.tplData) buildTemplate(S.tplData, S.tplMeta).then(t => { tpl = t; draw(); }).catch(() => {});
       setInterval(placeCross, 500);
     }
 
