@@ -38,19 +38,26 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   }
 });
 
-chrome.runtime.onMessage.addListener((message, sender) => {
+chrome.runtime.onMessage.addListener((message, sender, respond) => {
   const tabId = sender.tab?.id;
-  if (!sender.url?.startsWith(origin) || !sender.tab?.active || sender.frameId !== 0 ||
-      !Number.isFinite(message?.x) || !Number.isFinite(message?.y) || busy.has(tabId)) return;
-  void click(tabId, message.x, message.y).catch(console.warn);
+  if (!sender.url?.startsWith(origin) || sender.frameId !== 0 || !Number.isInteger(tabId) ||
+      !Number.isFinite(message?.x) || !Number.isFinite(message?.y)) return;
+  if (!sender.tab.active || busy.has(tabId)) {
+    respond({ error: 'Keep Wplace active and wait for the previous click to finish.' });
+    return;
+  }
+  click(tabId, message.x, message.y).then(() => respond({}), error => respond({ error: error.message }));
+  return true;
 });
 
 async function click(tabId, x, y) {
   busy.add(tabId);
   try {
-    if (!(await chrome.storage.session.get(String(tabId)))[tabId]) return;
+    if (!(await chrome.storage.session.get(String(tabId)))[tabId]) {
+      throw new Error('Click the Wplace Helper toolbar icon to turn it ON in this tab.');
+    }
     const tab = await chrome.tabs.get(tabId);
-    if (!tab.active || !tab.url?.startsWith(origin)) return;
+    if (!tab.active || !tab.url?.startsWith(origin)) throw new Error('Focus the Wplace tab before placing pixels.');
     const target = { tabId };
     const position = { x, y, button: 'left', clickCount: 1 };
     await chrome.debugger.sendCommand(target, 'Input.dispatchMouseEvent',

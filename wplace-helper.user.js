@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Wplace Helper (checkerboard + template)
 // @namespace    https://github.com/lazaros-xantaki-outis
-// @version      0.3.1
+// @version      0.3.2
 // @description  Places pending pixels on wplace.live: a checkerboard in a color of your choice, or a template from an image. You press Paint to submit them.
 // @author       lazaros-xantaki-outis
 // @match        https://wplace.live/*
@@ -321,7 +321,7 @@
         cancelTap = () => finish(new Error('Placement stopped.'));
         window.addEventListener('click', receive, true);
         try {
-          request();
+          request(message => finish(new Error(message)));
         } catch (error) {
           finish(error);
         }
@@ -384,8 +384,22 @@
           c, hitsPixel, 1500, failure);
       }
       if (inputMode === 'chrome') {
-        return waitForClick(c, hitsPixel, 2000, failure + ' Enable the extension in this tab.',
-          () => window.postMessage({ source: 'wph-click-request', x: cx, y: cy }, location.origin));
+        const id = crypto.randomUUID();
+        let receiveReply;
+        try {
+          return await waitForClick(c, hitsPixel, 2000,
+            failure + ' If you reloaded the extension, refresh this tab and turn Wplace Helper ON.',
+            fail => {
+              receiveReply = ({ source, origin, data }) => {
+                if (source === window && origin === location.origin && data?.source === 'wph-click-error' &&
+                    data.id === id && typeof data.message === 'string') fail(data.message);
+              };
+              window.addEventListener('message', receiveReply);
+              window.postMessage({ source: 'wph-click-request', id, x: cx, y: cy }, location.origin);
+            });
+        } finally {
+          window.removeEventListener('message', receiveReply);
+        }
       }
 
       const marker = document.createElement('div');
