@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Wplace Helper (checkerboard + template)
 // @namespace    https://github.com/lazaros-xantaki-outis
-// @version      0.3.7
+// @version      0.3.8
 // @description  Places pending pixels on wplace.live: a checkerboard in a color of your choice, or a template from an image. You press Paint to submit them.
 // @author       lazaros-xantaki-outis
 // @match        https://wplace.live/*
@@ -310,19 +310,19 @@
       return all.find(e => getComputedStyle(e).backgroundColor === rgb) || null;
     }
     function charges() {
-      const num = (s) => +s.replace(/[^\d]/g, '');
-      const re = /(\d[\d,.\s]*?)\s*\/\s*(\d[\d,.]*)/;
-      // the page title reads "Wplace - 11 / 3606"; the Paint button no longer holds the count
-      const tm = /wplace/i.test(document.title) && document.title.match(re);
-      if (tm) return num(tm[1]);
-      // older layout: the count inside the Paint button
-      for (const b of document.querySelectorAll('button')) {
-        const t = b.textContent || '';
-        if (!/paint/i.test(t)) continue;
-        const m = t.match(re);
-        if (m) return num(m[1]);
+      const pattern = /(\d[\d,.\s]*?)\s*\/\s*(\d[\d,.]*)/;
+      const read = text => {
+        const match = text.match(pattern);
+        return match ? Number(match[1].replace(/[^\d]/g, '')) : null;
+      };
+      const titleCount = /wplace/i.test(document.title) ? read(document.title) : null;
+      for (const button of document.querySelectorAll('button')) {
+        const text = button.textContent || '';
+        if (!/\bpaint\b/i.test(text)) continue;
+        const paintCount = read(text);
+        if (paintCount !== null) return titleCount === null ? paintCount : Math.min(paintCount, titleCount);
       }
-      return null;
+      return titleCount;
     }
 
     // ---------- AutoHotkey v2 companion (Windows) ----------
@@ -571,10 +571,13 @@
         }
         if (!visible.length) throw new Error(`All ${off} pixels are off screen — move the map there.`);
 
-        let limit = parseInt(S.perRound, 10);
-        if (!(limit > 0)) limit = inputMode === 'android' ? 5 : charges();
+        const requested = parseInt(S.perRound, 10);
+        const available = charges();
+        let limit = requested > 0 ? requested : available;
+        if (available === 0) throw new Error('You have no available charges. Wait for a recharge or submit pending pixels.');
         if (inputMode === 'android') {
-          limit = Math.min(limit, 500);
+          if (available === null) throw new Error('Could not read available charges. Open Paint and try again.');
+          limit = Math.min(limit, available, visible.length);
           phoneBatch = { id: crypto.randomUUID().replaceAll('-', '').slice(0, 16), limit, started: 0 };
         }
         if (!(limit > 0)) throw new Error('Could not read charges — enter a number in "Pixels/round" or open Paint.');
@@ -795,7 +798,7 @@
         draw();
       }
 
-      const per = el('input', { type: 'number', min: 1, placeholder: 'auto', value: S.perRound });
+      const per = el('input', { type: 'number', min: 1, placeholder: 'Auto (charges)', 'aria-label': 'Pixels/round (blank uses available charges)', value: S.perRound });
       per.addEventListener('change', () => { S.perRound = per.value; save(); });
       const dl = el('input', { type: 'number', min: 0, value: S.delay });
       dl.addEventListener('change', () => { S.delay = Math.max(0, +dl.value || 0); save(); });
