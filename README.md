@@ -13,9 +13,9 @@ You press **Paint** yourself to submit them.
 
 For Chrome, Edge, Brave and other Chromium browsers (version 118 or newer):
 
-1. Download `wplace-helper-extension-<version>.zip` from the [latest release](../../releases/latest) and unzip it.
+1. Download `wplace-helper-extension-<version>-unpacked.zip` from the [latest release](../../releases/latest) and unzip it.
 2. Open `chrome://extensions` and turn on **Developer mode**.
-3. Press **Load unpacked** and choose the unzipped `wplace-helper-extension` folder. Keep the folder: the browser loads the extension from it.
+3. Press **Load unpacked** and choose the folder that directly contains `manifest.json`. Keep the folder: the browser loads the extension from it.
 4. Reload wplace.live. Click the extension icon until its badge shows **ON**, then select **Chrome / Edge** in the helper.
 
 ### As a userscript
@@ -29,7 +29,11 @@ Enable one installation at a time. The extension includes the helper.
 
 Run `wplace-click-bridge.ahk` with AutoHotkey v2. Select **AutoHotkey (Windows)**, click **Connect AutoHotkey**, hover over the blue **+**, then press **F8**. The status shows whether the test click reported `isTrusted=true`. Press **F9** to disconnect.
 
-The [latest release](../../releases/latest) includes a standalone Windows test ZIP. It records `pointerdown`, `pointerup` and `click` on a local HTML page. On iOS and Android, select **Manual** and tap the purple target.
+The [latest release](../../releases/latest) includes a standalone Windows test ZIP. It records `pointerdown`, `pointerup` and `click` on a local HTML page. On iOS and Android, **Manual** shows the next pixel to tap.
+
+### Android with Firefox
+
+Install the Wplace Phone APK and import the Android userscript from the release into Tampermonkey. Enable Wplace Phone in Android Accessibility settings. In the compact helper, select **Auto (Android)**, open the Wplace palette, and press **Place**. The service handles the touches. Select **Color** to work on one template color, and use **Settings** for the template file and batch size.
 
 ## Usage
 

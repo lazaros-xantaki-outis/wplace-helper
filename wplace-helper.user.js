@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Wplace Helper (checkerboard + template)
 // @namespace    https://github.com/lazaros-xantaki-outis
-// @version      0.3.3
+// @version      0.3.7
 // @description  Places pending pixels on wplace.live: a checkerboard in a color of your choice, or a template from an image. You press Paint to submit them.
 // @author       lazaros-xantaki-outis
 // @match        https://wplace.live/*
@@ -83,7 +83,7 @@
     const saved = (() => { try { return JSON.parse(localStorage.getItem('wph') || '{}'); } catch { return {}; } })();
     const S = Object.assign({
       tab: 'checker', color: 9, parity: 'auto', onlyEmpty: false, A: null, B: null,
-      tl: null, tplData: null, tplMeta: null, opacity: 0.5, preview: true, premium: false,
+      tl: null, templateColor: '', tplData: null, tplMeta: null, opacity: 0.5, preview: true, premium: false,
       perRound: '', delay: 25, collapsed: false,
     }, saved);
     const save = () => {
@@ -93,22 +93,48 @@
 
     // ---------- Tiles (current canvas state) ----------
     const tiles = new Map();
+    const browserFetch = window.fetch;
+    async function fetchTile(tx, ty) {
+      const url = `https://backend.wplace.live/files/s0/tiles/${tx}/${ty}.png?t=${Date.now()}`;
+      for (let attempt = 0; ; attempt++) {
+        let response;
+        try {
+          response = await browserFetch.call(window, url);
+        } catch (error) {
+          if (attempt === 1) throw new Error(`Could not load map tile ${tx},${ty}. Check the connection and try again.`, { cause: error });
+        }
+        if (response?.status === 404) return null;
+        if (response?.ok) return response.blob();
+        if (response && (attempt === 1 || response.status < 500)) {
+          throw new Error(`Could not load map tile ${tx},${ty} (HTTP ${response.status}).`);
+        }
+        await sleep(350);
+      }
+    }
+
     async function tile(tx, ty) {
       const k = tx + ',' + ty;
       if (tiles.has(k)) return tiles.get(k);
-      const p = (async () => {
-        const r = await fetch(`https://backend.wplace.live/files/s0/tiles/${tx}/${ty}.png?t=${Date.now()}`);
-        if (r.status === 404) return null; // empty tile
-        if (!r.ok) throw new Error('tile ' + k + ' HTTP ' + r.status);
-        const bm = await createImageBitmap(await r.blob());
+      const data = (async () => {
+        const png = await fetchTile(tx, ty);
+        if (!png) return null;
+        const bm = await createImageBitmap(png);
         const cv = new OffscreenCanvas(1000, 1000);
         const ctx = cv.getContext('2d');
-        ctx.drawImage(bm, 0, 0);
-        return ctx.getImageData(0, 0, 1000, 1000).data;
-      })();
-      tiles.set(k, p);
-      return p;
+        try {
+          ctx.drawImage(bm, 0, 0);
+          return ctx.getImageData(0, 0, 1000, 1000).data;
+        } finally {
+          bm.close();
+        }
+      })().catch(error => {
+        if (tiles.get(k) === data) tiles.delete(k);
+        throw error;
+      });
+      tiles.set(k, data);
+      return data;
     }
+
     async function loadTiles(x0, y0, x1, y1) {
       const jobs = [];
       for (let ty = Math.floor(y0 / 1000); ty <= Math.floor(y1 / 1000); ty++)
@@ -300,7 +326,10 @@
     }
 
     // ---------- AutoHotkey v2 companion (Windows) ----------
+    const firefoxAndroid = /Android.*Firefox/i.test(navigator.userAgent);
     let inputMode = 'manual';
+    let phoneBatch = null;
+    let closeSetup = () => {};
     let cancelTap = null;
     let ahk = null;
     let ahkSequence = 0;
@@ -407,6 +436,23 @@
         'width:12px;height:12px;box-sizing:border-box;border:2px solid #f0f;' +
         'border-radius:50%;box-shadow:0 0 2px 1px white;transform:translate(-50%,-50%);' +
         'left:' + cx + 'px;top:' + cy + 'px';
+      if (firefoxAndroid && window.visualViewport) {
+        const view = window.visualViewport;
+        const scale = devicePixelRatio * view.scale;
+        const screenX = Math.round((cx - view.offsetLeft) * scale);
+        const screenY = Math.round((cy - view.offsetTop) * scale);
+        const screenWidth = Math.round(view.width * scale);
+        const previous = logEl.textContent;
+        logEl.textContent += '\nPhone target: ' + screenX + ', ' + screenY + ' / ' + screenWidth;
+        if (inputMode === 'android' && phoneBatch) {
+          phoneBatch.started ||= Date.now();
+          logEl.textContent += '\nPhone batch: ' + phoneBatch.id + ' / ' + phoneBatch.limit + ' / ' + phoneBatch.started;
+        }
+        if (document.elementFromPoint(cx, cy) !== c) {
+          logEl.textContent = previous;
+          return false;
+        }
+      }
       document.body.append(marker);
       try {
         return await waitForClick(c, hitsPixel, 30000, failure);
@@ -418,19 +464,26 @@
 
     // pixels we placed as pending that have not been submitted yet
     const pending = new Set();
-    // When the user presses Paint (POST to /s0/pixel/), clear the pending set and the cache.
-    const oFetch = window.fetch;
-    window.fetch = function (res, init) {
-      const url = typeof res === 'string' ? res : (res && res.url) || '';
-      const method = (init && init.method) || (res && res.method) || 'GET';
-      const p = oFetch.apply(this, arguments);
-      if (/\/s0\/pixel\//.test(url) && method.toUpperCase() === 'POST') {
-        p.then(r => {
-          if (r.ok) { log('✔ Submitted (' + pending.size + ' of ours).'); pending.clear(); tiles.clear(); }
-          else log('✖ Submission failed (HTTP ' + r.status + ').');
-        }).catch(() => {});
-      }
-      return p;
+    // Observe the site's Paint request while leaving its response available to the original caller.
+    window.fetch = function (resource, init) {
+      const response = Reflect.apply(browserFetch, this, arguments);
+      const url = typeof resource === 'string' || resource instanceof URL ? String(resource) : resource?.url || '';
+      const method = init?.method || resource?.method || 'GET';
+      if (!/\/s0\/pixel\//.test(url) || method.toUpperCase() !== 'POST') return response;
+      const submitted = [...pending];
+      void response.then(result => {
+        if (!result.ok) {
+          log(`✖ Paint failed (HTTP ${result.status}). Check the pending pixels before trying again.`);
+          return;
+        }
+        for (const key of submitted) pending.delete(key);
+        tiles.clear();
+        log(`✔ Paint submitted (${submitted.length} tracked pixels).`);
+      }, error => {
+        const reason = error?.name === 'AbortError' ? 'was cancelled' : 'could not reach Wplace';
+        log(`✖ Paint ${reason}. Check the pending pixels before trying again.`);
+      }).catch(console.warn);
+      return response;
     };
 
     // ---------- Build the to-do list ----------
@@ -465,11 +518,12 @@
       if (!S.tl) throw new Error('Set the top-left point.');
       const [X0, Y0] = S.tl;
       let skipped = 0;
+      const color = Number(S.templateColor);
       await loadTiles(X0, Y0, X0 + tpl.w - 1, Y0 + tpl.h - 1);
       const out = [];
       for (let y = 0; y < tpl.h; y++) for (let x = 0; x < tpl.w; x++) {
         const want = tpl.idx[y * tpl.w + x];
-        if (want < 0) continue;
+        if (want < 0 || (color && want !== color)) continue;
         // a .wplace fixes the color: without premium the cell is skipped, never painted in another color
         if (tpl.exact && !S.premium && BY_ID.get(want).premium) { skipped++; continue; }
         if (await colorAt(X0 + x, Y0 + y) !== want) out.push([X0 + x, Y0 + y, want]);
@@ -490,12 +544,13 @@
           .map(([c, n]) => `${BY_ID.get(+c).name} ${n}`).join(', ') + premNote());
       } catch (e) { log('✖ ' + e.message); }
     }
-    async function run() {
-      if (running) return;
+    async function run(event) {
+      if (running || (inputMode === 'android' && !event?.isTrusted)) return;
       if (!map) return log('Map not found yet — move the map a little.');
       if (cancelTap) return;
       if (inputMode === 'ahk' && !ahk) { log('Connect AutoHotkey before placing pixels.'); return; }
       running = true; stopFlag = false;
+      closeSetup();
       let done = 0, covered = 0;
       try {
         tiles.clear();
@@ -517,7 +572,11 @@
         if (!visible.length) throw new Error(`All ${off} pixels are off screen — move the map there.`);
 
         let limit = parseInt(S.perRound, 10);
-        if (!(limit > 0)) limit = charges();
+        if (!(limit > 0)) limit = inputMode === 'android' ? 5 : charges();
+        if (inputMode === 'android') {
+          limit = Math.min(limit, 500);
+          phoneBatch = { id: crypto.randomUUID().replaceAll('-', '').slice(0, 16), limit, started: 0 };
+        }
         if (!(limit > 0)) throw new Error('Could not read charges — enter a number in "Pixels/round" or open Paint.');
 
         // group by color (largest first), then by row within each color
@@ -540,7 +599,7 @@
             // the map or layout may have shifted: recompute the position and skip anything now off screen
             const p = screenOf(x + 0.5, y + 0.5);
             if (p.x < 2 || p.y < 2 || p.x > c.clientWidth - 2 || p.y > c.clientHeight - 2) { off++; continue; }
-            if (inputMode === 'manual') log('Tap the purple target. Confirmed clicks: ' + done);
+            if (inputMode === 'manual' || inputMode === 'android') log('Tap the purple target. Confirmed clicks: ' + done);
             const click = await tap(p.x, p.y, x, y);
             if (!click) { covered++; continue; }
             pending.add(x + ',' + y);
@@ -554,7 +613,7 @@
         log(`Confirmed ${done} clicks (isTrusted=true)` + (off ? `, ${off} off screen` : '') + (done ? '. Press Paint to submit.' : '.') +
           coveredNote + (warns.length ? '\n⚠ ' + warns.join('\n⚠ ') : ''));
       } catch (e) { log('✖ ' + e.message); }
-      finally { running = false; }
+      finally { running = false; phoneBatch = null; }
     }
 
     // ---------- Overlay (template preview / checkerboard outline) + crosshair ----------
@@ -609,6 +668,7 @@
     };
 
     function buildPanel() {
+      const compact = firefoxAndroid || matchMedia('(pointer:coarse) and (max-width:900px)').matches;
       const css = el('style', {}, `
         #wph{position:fixed;left:8px;top:64px;z-index:2147483000;width:270px;max-width:calc(100vw - 16px);
           background:#fff;color:#111;border-radius:12px;box-shadow:0 4px 18px #0004;font:13px/1.35 system-ui,sans-serif}
@@ -624,6 +684,15 @@
         #wph .sw{width:24px;height:24px;border-radius:6px;border:1px solid #888;flex:none}
         #wph .log{margin-top:6px;padding:6px;background:#f6f6f6;border-radius:8px;min-height:2.6em;white-space:pre-wrap}
         #wph .go{flex:1;font-weight:600}
+        #wph.compact{width:218px;left:5px;top:48px;font-size:12px;border-radius:9px}
+        #wph.compact .hd{padding:5px 7px;min-height:30px}
+        #wph.compact .bd{padding:0 6px 6px}
+        #wph.compact .row{gap:4px;margin:3px 0}
+        #wph.compact button,#wph.compact select,#wph.compact input[type=text],#wph.compact input[type=number]{min-height:30px;padding:3px 4px;border-radius:6px}
+        #wph.compact details > summary{min-height:25px;padding:4px 2px;cursor:pointer}
+        #wph.compact .log{font-size:10px;padding:4px;margin-top:3px;min-height:0;max-height:4.7em;overflow:auto;overflow-wrap:anywhere}
+        #wph .filter-label{flex:none}
+        #wph.compact .sw{width:17px;height:17px}
         #wph-cross{position:fixed;width:22px;height:22px;margin:-11px 0 0 -11px;pointer-events:none;z-index:2147482999}
         #wph-cross:before,#wph-cross:after{content:"";position:absolute;background:#f0f;box-shadow:0 0 0 1px #fff}
         #wph-cross:before{left:10px;top:0;width:2px;height:22px}#wph-cross:after{top:10px;left:0;height:2px;width:22px}
@@ -708,12 +777,21 @@
         el('label', { class: 'row' }, prem, 'Use premium colors (★)'),
       );
 
+      const templateFilter = el('select', { 'aria-label': 'Template color', onchange: () => {
+        S.templateColor = templateFilter.value;
+        save();
+      } }, el('option', { value: '' }, 'All colors'));
+      for (const c of PALETTE) templateFilter.append(el('option', { value: c.id }, (c.premium ? '★ ' : '') + c.name));
+      templateFilter.value = S.templateColor;
+      const filterRow = el('label', { class: 'row' }, el('span', { class: 'filter-label' }, 'Color'), templateFilter);
+
       const tabC = el('button', { onclick: () => setTab('checker') }, 'Checkerboard');
       const tabT = el('button', { onclick: () => setTab('template') }, 'Template');
       function setTab(t) {
         S.tab = t; save();
         tabC.classList.toggle('on', t === 'checker'); tabT.classList.toggle('on', t === 'template');
         checker.style.display = t === 'checker' ? '' : 'none'; template.style.display = t === 'template' ? '' : 'none';
+        filterRow.style.display = t === 'template' ? '' : 'none';
         draw();
       }
 
@@ -724,25 +802,35 @@
       const prev = el('input', { type: 'checkbox', onchange: () => { S.preview = prev.checked; save(); draw(); } });
       prev.checked = S.preview;
 
-      const mode = el('select', { 'aria-label': 'Click mode' },
-        el('option', { value: 'manual' }, 'Manual'),
-        el('option', { value: 'chrome' }, 'Chrome / Edge'),
-        el('option', { value: 'ahk' }, 'AutoHotkey (Windows)'));
+      const mode = el('select', { 'aria-label': 'Click mode' }, el('option', { value: 'manual' }, 'Manual'));
+      if (firefoxAndroid) {
+        mode.append(el('option', { value: 'android' }, 'Auto (Android)'));
+        if (S.androidAuto) inputMode = 'android';
+      } else {
+        mode.append(el('option', { value: 'chrome' }, 'Chrome / Edge'), el('option', { value: 'ahk' }, 'AutoHotkey (Windows)'));
+      }
+      mode.value = inputMode;
       const connectAHK = el('button', { onclick: calibrateAHK }, 'Connect AutoHotkey');
       connectAHK.hidden = true;
       mode.onchange = () => {
         if (running || cancelTap) { mode.value = inputMode; return; }
         inputMode = mode.value;
+        if (firefoxAndroid) { S.androidAuto = inputMode === 'android'; save(); }
         connectAHK.hidden = inputMode !== 'ahk';
       };
 
-      logEl = el('div', { class: 'log' }, 'Waiting for the map…');
-      const body = el('div', { class: 'bd' },
+      logEl = el('div', { class: 'log', role: 'status' }, 'Waiting for the map…');
+      const options = el('div', {},
         el('div', { class: 'tabs' }, tabC, tabT),
         checker, template,
         el('div', { class: 'row' }, el('span', {}, 'Pixels/round'), per),
         el('div', { class: 'row' }, el('span', {}, 'Delay (ms)'), dl),
         el('label', { class: 'row' }, prev, 'Preview on the map'),
+      );
+      const setup = compact ? el('details', {}, el('summary', {}, 'Settings'), options) : options;
+      closeSetup = () => { if (compact) setup.open = false; };
+      const body = el('div', { class: 'bd' },
+        setup, filterRow,
         el('div', { class: 'row' },
           mode, connectAHK,
           el('button', { class: 'go on', onclick: run }, '▶ Place'),
@@ -755,7 +843,7 @@
         S.collapsed = !S.collapsed; save();
         body.style.display = S.collapsed ? 'none' : ''; arrow.textContent = S.collapsed ? '▸' : '▾'; placeCross();
       } }, '🎨 Wplace Helper', arrow);
-      panel = el('div', { id: 'wph' }, hd, body);
+      panel = el('div', { id: 'wph', class: compact ? 'compact' : '' }, hd, body);
       body.style.display = S.collapsed ? 'none' : '';
       document.body.append(panel);
       cross = el('div', { id: 'wph-cross' });

@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Wplace Helper (checkerboard + template)",
   "short_name": "Wplace Helper",
-  "version": "0.3.3",
+  "version": "0.3.7",
   "description": "Places pending pixels on wplace.live: a checkerboard or a template from an image. You press Paint to submit them.",
   "minimum_chrome_version": "118",
   "content_scripts": [
