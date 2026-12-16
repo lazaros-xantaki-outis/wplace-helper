@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Wplace Helper (checkerboard + template)
 // @namespace    https://github.com/lazaros-xantaki-outis
-// @version      0.3.2
+// @version      0.3.3
 // @description  Places pending pixels on wplace.live: a checkerboard in a color of your choice, or a template from an image. You press Paint to submit them.
 // @author       lazaros-xantaki-outis
 // @match        https://wplace.live/*
@@ -370,7 +370,7 @@
       const c = canvasEl();
       const r = c.getBoundingClientRect();
       const cx = r.left + x, cy = r.top + y;
-      if (document.elementFromPoint(cx, cy) !== c) throw new Error('A page element covers the target.');
+      if (document.elementFromPoint(cx, cy) !== c) return false;
       const hitsPixel = event => {
         const bounds = c.getBoundingClientRect();
         const [px, py] = llToPx(map.unproject([event.clientX - bounds.left, event.clientY - bounds.top]));
@@ -496,6 +496,7 @@
       if (cancelTap) return;
       if (inputMode === 'ahk' && !ahk) { log('Connect AutoHotkey before placing pixels.'); return; }
       running = true; stopFlag = false;
+      let done = 0, covered = 0;
       try {
         tiles.clear();
         let list = S.tab === 'checker' ? await todoChecker() : await todoTemplate();
@@ -524,7 +525,6 @@
         for (const v of visible) { if (!groups.has(v[2])) groups.set(v[2], []); groups.get(v[2]).push(v); }
         const order = [...groups.entries()].sort((p, q) => q[1].length - p[1].length);
 
-        let done = 0;
         const warns = [];
         for (const [cid, pts] of order) {
           if (done >= limit || stopFlag) break;
@@ -541,7 +541,8 @@
             const p = screenOf(x + 0.5, y + 0.5);
             if (p.x < 2 || p.y < 2 || p.x > c.clientWidth - 2 || p.y > c.clientHeight - 2) { off++; continue; }
             if (inputMode === 'manual') log('Tap the purple target. Confirmed clicks: ' + done);
-            await tap(p.x, p.y, x, y);
+            const click = await tap(p.x, p.y, x, y);
+            if (!click) { covered++; continue; }
             pending.add(x + ',' + y);
             done++;
             const delay = Math.max(S.delay, inputMode === 'chrome' ? 16 : 0);
@@ -549,8 +550,9 @@
             else if (done % 50 === 0) await sleep(0);
           }
         }
+        const coveredNote = covered ? ` Skipped ${covered} covered pixel(s). Move the map to bring them into the open.` : '';
         log(`Confirmed ${done} clicks (isTrusted=true)` + (off ? `, ${off} off screen` : '') + (done ? '. Press Paint to submit.' : '.') +
-          (warns.length ? '\n⚠ ' + warns.join('\n⚠ ') : ''));
+          coveredNote + (warns.length ? '\n⚠ ' + warns.join('\n⚠ ') : ''));
       } catch (e) { log('✖ ' + e.message); }
       finally { running = false; }
     }
