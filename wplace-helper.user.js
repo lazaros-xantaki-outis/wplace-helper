@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Wplace Helper (checkerboard + template)
 // @namespace    https://github.com/lazaros-xantaki-outis
-// @version      0.3.8
+// @version      0.3.9
 // @description  Places pending pixels on wplace.live: a checkerboard in a color of your choice, or a template from an image. You press Paint to submit them.
 // @author       lazaros-xantaki-outis
 // @match        https://wplace.live/*
@@ -462,29 +462,15 @@
     }
     const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
-    // pixels we placed as pending that have not been submitted yet
+    // Track helper clicks for the lifetime of the native paint queue.
     const pending = new Set();
-    // Observe the site's Paint request while leaving its response available to the original caller.
-    window.fetch = function (resource, init) {
-      const response = Reflect.apply(browserFetch, this, arguments);
-      const url = typeof resource === 'string' || resource instanceof URL ? String(resource) : resource?.url || '';
-      const method = init?.method || resource?.method || 'GET';
-      if (!/\/s0\/pixel\//.test(url) || method.toUpperCase() !== 'POST') return response;
-      const submitted = [...pending];
-      void response.then(result => {
-        if (!result.ok) {
-          log(`✖ Paint failed (HTTP ${result.status}). Check the pending pixels before trying again.`);
-          return;
-        }
-        for (const key of submitted) pending.delete(key);
-        tiles.clear();
-        log(`✔ Paint submitted (${submitted.length} tracked pixels).`);
-      }, error => {
-        const reason = error?.name === 'AbortError' ? 'was cancelled' : 'could not reach Wplace';
-        log(`✖ Paint ${reason}. Check the pending pixels before trying again.`);
-      }).catch(console.warn);
-      return response;
-    };
+    let pendingPanel = null;
+    function syncPending() {
+      const currentPanel = document.querySelector('.paint-layout');
+      const undo = currentPanel?.querySelector('button[aria-label="Undo"]');
+      if (currentPanel !== pendingPanel || undo?.disabled) pending.clear();
+      pendingPanel = currentPanel;
+    }
 
     // ---------- Build the to-do list ----------
     async function todoChecker() {
@@ -555,6 +541,7 @@
       try {
         tiles.clear();
         let list = S.tab === 'checker' ? await todoChecker() : await todoTemplate();
+        syncPending();
         list = list.filter(([x, y]) => !pending.has(x + ',' + y));
         if (!list.length) { log('Nothing left to place. 🎉' + premNote()); return; }
 
