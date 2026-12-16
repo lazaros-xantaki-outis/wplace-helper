@@ -11,19 +11,25 @@ You press **Paint** yourself to submit them.
 
 ### As a browser extension (no Tampermonkey needed)
 
-For Chrome, Edge, Brave and other Chromium browsers (version 111 or newer):
+For Chrome, Edge, Brave and other Chromium browsers (version 118 or newer):
 
 1. Download `wplace-helper-extension-<version>.zip` from the [latest release](../../releases/latest) and unzip it.
 2. Open `chrome://extensions` and turn on **Developer mode**.
 3. Press **Load unpacked** and choose the unzipped `wplace-helper-extension` folder. Keep the folder: the browser loads the extension from it.
-4. Reload wplace.live.
+4. Reload wplace.live. Click the extension icon until its badge shows **ON**, then select **Chrome / Edge** in the helper.
 
 ### As a userscript
 
 1. Install [Tampermonkey](https://www.tampermonkey.net/) or Violentmonkey.
 2. Open [`wplace-helper.user.js`](wplace-helper.user.js) as raw and press Install.
 
-Use one or the other, not both.
+Enable one installation at a time. The extension includes the helper.
+
+### AutoHotkey on Windows
+
+Run `wplace-click-bridge.ahk` with AutoHotkey v2. Select **AutoHotkey (Windows)**, click **Connect AutoHotkey**, hover over the blue **+**, then press **F8**. The status shows whether the test click reported `isTrusted=true`. Press **F9** to disconnect.
+
+The [latest release](../../releases/latest) includes a standalone Windows test ZIP. It records `pointerdown`, `pointerup` and `click` on a local HTML page. On iOS and Android, select **Manual** and tap the purple target.
 
 ## Usage
 

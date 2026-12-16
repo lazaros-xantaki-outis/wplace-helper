@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Wplace Helper (checkerboard + template)
 // @namespace    https://github.com/lazaros-xantaki-outis
-// @version      0.3.0
+// @version      0.3.1
 // @description  Places pending pixels on wplace.live: a checkerboard in a color of your choice, or a template from an image. You press Paint to submit them.
 // @author       lazaros-xantaki-outis
 // @match        https://wplace.live/*
@@ -299,18 +299,106 @@
       return null;
     }
 
-    // ---------- Synthetic tap on the canvas ----------
-    function tap(x, y) {
+    // ---------- AutoHotkey v2 companion (Windows) ----------
+    let inputMode = 'manual';
+    let cancelTap = null;
+    let ahk = null;
+    let ahkSequence = 0;
+    function waitForClick(target, accepts, timeout, failure, request = () => {}) {
+      return new Promise((resolve, reject) => {
+        const finish = (error, event) => {
+          clearTimeout(timer);
+          window.removeEventListener('click', receive, true);
+          cancelTap = null;
+          if (error) reject(error); else resolve(event);
+        };
+        const receive = (event) => {
+          if (event.isTrusted && event.button === 0 && target.contains(event.target) && accepts(event)) {
+            finish(null, event);
+          }
+        };
+        const timer = setTimeout(() => finish(new Error(failure)), timeout);
+        cancelTap = () => finish(new Error('Placement stopped.'));
+        window.addEventListener('click', receive, true);
+        try {
+          request();
+        } catch (error) {
+          finish(error);
+        }
+      });
+    }
+
+    async function askAHK(message, target, accepts, timeout, failure) {
+      const suffix = ' [WPH-AHK ' + message + ']';
+      try {
+        return await waitForClick(target, accepts, timeout, failure, () => { document.title += suffix; });
+      } finally {
+        if (document.title.endsWith(suffix)) document.title = document.title.slice(0, -suffix.length);
+      }
+    }
+
+    async function calibrateAHK() {
+      if (running || cancelTap) return;
+      ahk = null;
+      const marker = document.createElement('div');
+      marker.id = 'wph-ahk-anchor';
+      marker.textContent = '+';
+      marker.style.cssText = 'position:fixed;left:8px;top:8px;width:32px;height:32px;' +
+        'display:grid;place-items:center;z-index:2147483647;background:#0050c8;color:white;font:24px monospace';
+      document.body.append(marker);
+      const token = crypto.randomUUID().replaceAll('-', '');
+      const geometry = () => [screenX, screenY, outerWidth, outerHeight, devicePixelRatio].join(',');
+      const view = geometry();
+      log('Move the cursor to the center of the blue + and press F8.');
+      try {
+        const event = await askAHK(token + ' CAL', marker, () => document.hasFocus(), 20000,
+          'AutoHotkey connection timed out.');
+        if (view !== geometry()) throw new Error('The window changed. Connect AutoHotkey again.');
+        ahk = { token, x: event.clientX, y: event.clientY, view, geometry };
+        log('AutoHotkey connected. The test click reported isTrusted=true.');
+      } catch (e) {
+        log('✖ ' + e.message);
+      } finally {
+        marker.remove();
+      }
+    }
+
+    async function tap(x, y, tileX, tileY) {
+      if (inputMode === 'ahk' && (!ahk || ahk.view !== ahk.geometry() || !document.hasFocus())) {
+        throw new Error('Focus the browser window and connect AutoHotkey.');
+      }
       const c = canvasEl();
       const r = c.getBoundingClientRect();
-      const o = { bubbles: true, cancelable: true, clientX: r.left + x, clientY: r.top + y, button: 0, buttons: 1,
-        pointerId: 1, pointerType: 'mouse', isPrimary: true, view: window };
-      c.dispatchEvent(new PointerEvent('pointerdown', o));
-      c.dispatchEvent(new MouseEvent('mousedown', o));
-      const u = Object.assign({}, o, { buttons: 0 });
-      c.dispatchEvent(new PointerEvent('pointerup', u));
-      c.dispatchEvent(new MouseEvent('mouseup', u));
-      c.dispatchEvent(new MouseEvent('click', u));
+      const cx = r.left + x, cy = r.top + y;
+      if (document.elementFromPoint(cx, cy) !== c) throw new Error('A page element covers the target.');
+      const hitsPixel = event => {
+        const bounds = c.getBoundingClientRect();
+        const [px, py] = llToPx(map.unproject([event.clientX - bounds.left, event.clientY - bounds.top]));
+        return Math.floor(px) === tileX && Math.floor(py) === tileY;
+      };
+      const failure = 'No click with isTrusted=true was recorded at the target.';
+      if (inputMode === 'ahk') {
+        const dx = Math.round((cx - ahk.x) * devicePixelRatio);
+        const dy = Math.round((cy - ahk.y) * devicePixelRatio);
+        return askAHK(ahk.token + ' TAP ' + (++ahkSequence) + ' ' + dx + ' ' + dy,
+          c, hitsPixel, 1500, failure);
+      }
+      if (inputMode === 'chrome') {
+        return waitForClick(c, hitsPixel, 2000, failure + ' Enable the extension in this tab.',
+          () => window.postMessage({ source: 'wph-click-request', x: cx, y: cy }, location.origin));
+      }
+
+      const marker = document.createElement('div');
+      marker.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;' +
+        'width:12px;height:12px;box-sizing:border-box;border:2px solid #f0f;' +
+        'border-radius:50%;box-shadow:0 0 2px 1px white;transform:translate(-50%,-50%);' +
+        'left:' + cx + 'px;top:' + cy + 'px';
+      document.body.append(marker);
+      try {
+        return await waitForClick(c, hitsPixel, 30000, failure);
+      } finally {
+        marker.remove();
+      }
     }
     const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
@@ -391,6 +479,8 @@
     async function run() {
       if (running) return;
       if (!map) return log('Map not found yet — move the map a little.');
+      if (cancelTap) return;
+      if (inputMode === 'ahk' && !ahk) { log('Connect AutoHotkey before placing pixels.'); return; }
       running = true; stopFlag = false;
       try {
         tiles.clear();
@@ -436,13 +526,16 @@
             // the map or layout may have shifted: recompute the position and skip anything now off screen
             const p = screenOf(x + 0.5, y + 0.5);
             if (p.x < 2 || p.y < 2 || p.x > c.clientWidth - 2 || p.y > c.clientHeight - 2) { off++; continue; }
-            tap(p.x, p.y);
+            if (inputMode === 'manual') log('Tap the purple target. Confirmed clicks: ' + done);
+            await tap(p.x, p.y, x, y);
             pending.add(x + ',' + y);
             done++;
-            if (S.delay > 0) await sleep(S.delay); else if (done % 50 === 0) await sleep(0);
+            const delay = Math.max(S.delay, inputMode === 'chrome' ? 16 : 0);
+            if (delay > 0) await sleep(delay);
+            else if (done % 50 === 0) await sleep(0);
           }
         }
-        log(`Placed ${done} pending` + (off ? `, ${off} off screen` : '') + (done ? '. Press Paint to submit.' : '.') +
+        log(`Confirmed ${done} clicks (isTrusted=true)` + (off ? `, ${off} off screen` : '') + (done ? '. Press Paint to submit.' : '.') +
           (warns.length ? '\n⚠ ' + warns.join('\n⚠ ') : ''));
       } catch (e) { log('✖ ' + e.message); }
       finally { running = false; }
@@ -615,6 +708,18 @@
       const prev = el('input', { type: 'checkbox', onchange: () => { S.preview = prev.checked; save(); draw(); } });
       prev.checked = S.preview;
 
+      const mode = el('select', { 'aria-label': 'Click mode' },
+        el('option', { value: 'manual' }, 'Manual'),
+        el('option', { value: 'chrome' }, 'Chrome / Edge'),
+        el('option', { value: 'ahk' }, 'AutoHotkey (Windows)'));
+      const connectAHK = el('button', { onclick: calibrateAHK }, 'Connect AutoHotkey');
+      connectAHK.hidden = true;
+      mode.onchange = () => {
+        if (running || cancelTap) { mode.value = inputMode; return; }
+        inputMode = mode.value;
+        connectAHK.hidden = inputMode !== 'ahk';
+      };
+
       logEl = el('div', { class: 'log' }, 'Waiting for the map…');
       const body = el('div', { class: 'bd' },
         el('div', { class: 'tabs' }, tabC, tabT),
@@ -623,8 +728,9 @@
         el('div', { class: 'row' }, el('span', {}, 'Delay (ms)'), dl),
         el('label', { class: 'row' }, prev, 'Preview on the map'),
         el('div', { class: 'row' },
+          mode, connectAHK,
           el('button', { class: 'go on', onclick: run }, '▶ Place'),
-          el('button', { onclick: () => { stopFlag = true; log('Stopped.'); } }, '■'),
+          el('button', { onclick: () => { stopFlag = true; cancelTap?.(); log('Stopped.'); } }, '■'),
           el('button', { onclick: analyze }, '🔍')),
         logEl,
       );

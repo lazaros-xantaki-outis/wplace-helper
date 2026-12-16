@@ -24,6 +24,8 @@ dist = ROOT / "dist"
 unpacked = dist / "wplace-helper-extension"
 unpacked.mkdir(parents=True, exist_ok=True)
 files = {"manifest.json": json.dumps(manifest, indent=2) + "\n", "wplace-helper.js": code}
+for name in ("background.js", "content.js"):
+    files[name] = (ROOT / "extension" / name).read_text(encoding="utf-8")
 archive = dist / f"wplace-helper-extension-{version}.zip"
 with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
     for name, text in files.items():

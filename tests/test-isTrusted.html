@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="el">
+<head>
+  <meta charset="utf-8">
+  <title>Windows AutoHotkey isTrusted test</title>
+  <style>
+    body { margin: 3rem auto; padding: 0 1rem; max-width: 40rem; font: 1rem/1.5 system-ui; }
+    #target { display: grid; place-items: center; width: 170px; height: 100px; background: #0856b7; color: white; }
+    pre { min-height: 7em; }
+  </style>
+</head>
+<body>
+  <h1>AutoHotkey · isTrusted</h1>
+  <p>Τρέξε το <code>wplace-click-bridge.ahk</code> με AutoHotkey v2. Πάτα
+    «Έναρξη», βάλε τον δείκτη στο μπλε πλαίσιο και πάτα <strong>F8</strong>.
+    Άφησε τον δείκτη εκεί μέχρι να εμφανιστεί αποτέλεσμα.</p>
+  <button id="arm">Έναρξη</button>
+  <p id="status" role="status">Περιμένω έναρξη.</p>
+  <div id="target">Βάλε εδώ τον δείκτη</div>
+  <pre id="result"></pre>
+  <script>
+    const arm = document.querySelector('#arm');
+    const status = document.querySelector('#status');
+    const target = document.querySelector('#target');
+    const output = document.querySelector('#result');
+    const baseTitle = document.title;
+    const types = ['pointerdown', 'pointerup', 'click'];
+    let token, timer, events, phase;
+    arm.addEventListener('click', () => {
+      clearTimeout(timer);
+      token = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+        byte => byte.toString(16).padStart(2, '0')).join('');
+      events = [];
+      phase = 1;
+      output.textContent = '';
+      document.title = baseTitle + ' [WPH-AHK ' + token + ' CAL]';
+      status.textContent = 'Περιμένω το F8.';
+      timer = setTimeout(() => {
+        phase = 0;
+        document.title = baseTitle;
+        status.textContent = 'Έληξε η δοκιμή χωρίς πλήρη καταγραφή.';
+      }, 12000);
+    });
+    for (const type of types) {
+      target.addEventListener(type, event => {
+        if (!phase || event.button !== 0) return;
+        events.push({ phase, type, trusted: event.isTrusted });
+        output.textContent += phase + ' · ' + type + ' · isTrusted=' + event.isTrusted + '\n';
+        if (type !== 'click') return;
+        if (phase === 1) {
+          phase = 2;
+          document.title = baseTitle + ' [WPH-AHK ' + token + ' TAP 1 0 0]';
+          status.textContent = 'Περιμένω το δεύτερο κλικ από τη γέφυρα.';
+          return;
+        }
+        phase = 0;
+        clearTimeout(timer);
+        document.title = baseTitle;
+        const passed = [1, 2].every(step => {
+          const recorded = events.filter(event => event.phase === step);
+          return recorded.length === types.length &&
+            recorded.every((event, index) => event.trusted && event.type === types[index]);
+        });
+        status.textContent = passed
+          ? 'Επιτυχία · και τα δύο κλικ είχαν isTrusted=true σε όλα τα συμβάντα.'
+          : 'Η δοκιμή ολοκληρώθηκε. Δες τις τιμές των συμβάντων.';
+      });
+    }
+  </script>
+</body>
+</html>

@@ -2,15 +2,40 @@
   "manifest_version": 3,
   "name": "Wplace Helper (checkerboard + template)",
   "short_name": "Wplace Helper",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Places pending pixels on wplace.live: a checkerboard or a template from an image. You press Paint to submit them.",
-  "minimum_chrome_version": "111",
+  "minimum_chrome_version": "118",
   "content_scripts": [
     {
-      "matches": ["https://wplace.live/*"],
-      "js": ["wplace-helper.js"],
+      "matches": [
+        "https://wplace.live/*"
+      ],
+      "js": [
+        "wplace-helper.js"
+      ],
       "run_at": "document_start",
       "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://wplace.live/*"
+      ],
+      "js": [
+        "content.js"
+      ]
     }
-  ]
+  ],
+  "host_permissions": [
+    "https://wplace.live/*"
+  ],
+  "permissions": [
+    "debugger",
+    "storage"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Enable or stop Wplace Helper clicks"
+  }
 }
