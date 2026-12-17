@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Wplace Helper (checkerboard + template)
 // @namespace    https://github.com/lazaros-xantaki-outis
-// @version      0.3.9
+// @version      0.3.10
 // @description  Places pending pixels on wplace.live: a checkerboard in a color of your choice, or a template from an image. You press Paint to submit them.
 // @author       lazaros-xantaki-outis
 // @match        https://wplace.live/*
@@ -286,7 +286,7 @@
       const src = await readImage(dataURL, meta && meta.legacy);
       const w = meta ? meta.w : src.width, h = meta ? meta.h : src.height;
       if (!(w > 0 && h > 0)) throw new Error('Bad template size.');
-      if (w * h > 4_000_000) throw new Error('The template is too large (' + w + '×' + h + ')');
+      if (w * h > 5_000_000) throw new Error('The template is too large (' + w + '×' + h + ')');
       const idx = quantize(src, w, h, meta || { metric: 'lab', dither: false, ids: PALETTE.filter(c => S.premium || !c.premium).map(c => c.id) });
       const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
       const ctx = cv.getContext('2d'), im = ctx.createImageData(w, h);
@@ -742,7 +742,10 @@
             save(); draw();
             log(`Template ${tpl.w}×${tpl.h} loaded` + (place ? ` at ${fmt(...place)}.` : '.') +
               (meta && meta.unlocked ? '\n⚠ Palette "unlocked": the colors depend on the account, export the template with "all".' : ''));
-          } catch (e) { log('✖ ' + e.message); }
+          } catch (e) {
+            file.value = '';
+            log('✖ ' + e.message + (tpl ? ' The previous template is still loaded.' : ''));
+          }
         };
         if (isImg) fr.readAsDataURL(f); else fr.readAsText(f);
       });
