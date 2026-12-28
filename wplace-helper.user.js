@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Wplace Helper (checkerboard + template)
 // @namespace    https://github.com/lazaros-xantaki-outis
-// @version      0.3.10
+// @version      0.3.12
 // @description  Places pending pixels on wplace.live: a checkerboard in a color of your choice, or a template from an image. You press Paint to submit them.
 // @author       lazaros-xantaki-outis
 // @match        https://wplace.live/*
@@ -52,6 +52,9 @@
     ].map(([id, name, rgb]) => ({ id, name, rgb, premium: id >= 32 }));
     const BY_ID = new Map(PALETTE.map(c => [c.id, c]));
     const BY_RGB = new Map(PALETTE.map(c => [c.rgb.join(','), c]));
+    // Palette color 0 erases a pixel. It is a target only in templates with "transparentRgb" (never in BY_RGB: its rgb is black).
+    const TRANSPARENT = { id: 0, name: 'Transparent', rgb: [0, 0, 0], premium: false };
+    BY_ID.set(0, TRANSPARENT);
 
     // ---------- Coordinates: global pixel <-> lng/lat (Web Mercator, 2048×1000 pixels) ----------
     const N = 2048 * 1000;
@@ -83,7 +86,7 @@
     const saved = (() => { try { return JSON.parse(localStorage.getItem('wph') || '{}'); } catch { return {}; } })();
     const S = Object.assign({
       tab: 'checker', color: 9, parity: 'auto', onlyEmpty: false, A: null, B: null,
-      tl: null, templateColor: '', tplData: null, tplMeta: null, opacity: 0.5, preview: true, premium: false,
+      tl: null, templateColor: '', tplChecker: 'off', tplData: null, tplMeta: null, opacity: 0.5, preview: true, premium: false,
       perRound: '', delay: 25, collapsed: false,
     }, saved);
     const save = () => {
@@ -153,7 +156,7 @@
     }
 
     // ---------- Template ----------
-    let tpl = null; // {w,h,idx:Int16Array (color id per MAP cell, -1 = transparent), img, exact}
+    let tpl = null; // {w,h,idx:Int16Array (color id per MAP cell, -1 = no target, 0 = erase with Transparent), img, exact}
     // <CORE> Reads templates the way wplace.live does. A .wplace file holds the ORIGINAL picture, not the final pixels:
     // scale to the cells of bounds (floor(i*src/dst)), alpha < 16 = transparent, match colors with colorMetric, optional dithering.
     const toLab = (r, g, b) => {
@@ -196,6 +199,7 @@
       const conv = metric === 'compuphase' ? (r, g, b) => [r, g, b] : toLab;
       const pal = PALETTE.filter(c => opt.ids.includes(c.id)).map(c => ({ id: c.id, rgb: c.rgb, v: conv(...c.rgb) }));
       const cache = new Map(), idx = new Int16Array(w * h).fill(-1), S0 = src.data, sw = src.width, sh = src.height;
+      const er = opt.erase; // exact rgb that means "paint Transparent here"
       const pick = (r, g, b) => {
         const k = (r << 16) | (g << 8) | b; let best = cache.get(k);
         if (best) return best;
@@ -211,6 +215,7 @@
         for (let x = 0; x < w; x++) {
           const i = (sy * sw + Math.min(Math.floor(x * sw / w), sw - 1)) * 4;
           if (S0[i + 3] < 16) continue;
+          if (er && S0[i] === er[0] && S0[i + 1] === er[1] && S0[i + 2] === er[2]) { idx[y * w + x] = 0; continue; }
           if (!opt.dither) { idx[y * w + x] = pick(S0[i], S0[i + 1], S0[i + 2]).id; continue; }
           const j = x * 3, p = [clamp(S0[i] + cur[j]), clamp(S0[i + 1] + cur[j + 1]), clamp(S0[i + 2] + cur[j + 2])];
           const c = pick(...p); idx[y * w + x] = c.id;
@@ -266,9 +271,10 @@
       if (!b || ![b.north, b.south, b.west, b.east].every(Number.isFinite)) throw new Error('The file has no position (bounds).');
       const p = llToPx({ lat: b.north, lng: b.west }).map(Math.round), q = llToPx({ lat: b.south, lng: b.east }).map(Math.round);
       const free = PALETTE.filter(c => !c.premium).map(c => c.id), t = d.templateColorIdxs;
-      const mode = d.colorPaletteMode || 'all';
+      const mode = d.colorPaletteMode || 'all', tr = d.transparentRgb;
+      const erase = Array.isArray(tr) && tr.length === 3 && tr.every(v => Number.isInteger(v) && v >= 0 && v <= 255) ? tr.slice() : null;
       return { x: p[0], y: p[1], w: q[0] - p[0], h: q[1] - p[1], metric: d.colorMetric || 'lab', dither: d.dithering === true,
-        legacy: d.useLegacyColors === true, unlocked: mode === 'unlocked',
+        legacy: d.useLegacyColors === true, unlocked: mode === 'unlocked', erase,
         ids: mode === 'free' ? free : mode === 'template' && t && t.length ? t : PALETTE.map(c => c.id) };
     }
     // </CORE>
@@ -290,7 +296,10 @@
       const idx = quantize(src, w, h, meta || { metric: 'lab', dither: false, ids: PALETTE.filter(c => S.premium || !c.premium).map(c => c.id) });
       const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
       const ctx = cv.getContext('2d'), im = ctx.createImageData(w, h);
-      for (let i = 0; i < w * h; i++) if (idx[i] > 0) im.data.set([...BY_ID.get(idx[i]).rgb, 255], i * 4);
+      for (let i = 0; i < w * h; i++) {
+        if (idx[i] > 0) im.data.set([...BY_ID.get(idx[i]).rgb, 255], i * 4);
+        else if (idx[i] === 0) im.data.set([255, 0, 255, 255], i * 4); // erase targets show magenta in the preview
+      }
       ctx.putImageData(im, 0, 0);
       return { w, h, idx, img: cv, exact: !!meta };
     }
@@ -305,7 +314,7 @@
         const a = (e.getAttribute('aria-label') || e.getAttribute('title') || '').toLowerCase().trim();
         return a === n || a.startsWith(n + ' ') || a === n + ' color';
       });
-      if (b) return b;
+      if (b || c.id === 0) return b || null; // Transparent: never match by background color (black)
       const rgb = `rgb(${c.rgb.join(', ')})`;
       return all.find(e => getComputedStyle(e).backgroundColor === rgb) || null;
     }
@@ -504,18 +513,26 @@
       if (!S.tl) throw new Error('Set the top-left point.');
       const [X0, Y0] = S.tl;
       let skipped = 0;
-      const color = Number(S.templateColor);
+      const color = S.templateColor === '' || S.templateColor == null ? null : Number(S.templateColor);
       await loadTiles(X0, Y0, X0 + tpl.w - 1, Y0 + tpl.h - 1);
       const out = [];
+      // checkerboard: only cells with (X+Y) of one parity get colors (erase cells are always kept)
+      const chk = S.tplChecker || 'off', votes = [0, 0];
       for (let y = 0; y < tpl.h; y++) for (let x = 0; x < tpl.w; x++) {
         const want = tpl.idx[y * tpl.w + x];
-        if (want < 0 || (color && want !== color)) continue;
+        if (want < 0) continue;
+        const cur = await colorAt(X0 + x, Y0 + y);
+        if (want > 0 && cur === want) votes[(X0 + x + Y0 + y) & 1]++;
+        if (color !== null && want !== color) continue;
         // a .wplace fixes the color: without premium the cell is skipped, never painted in another color
         if (tpl.exact && !S.premium && BY_ID.get(want).premium) { skipped++; continue; }
-        if (await colorAt(X0 + x, Y0 + y) !== want) out.push([X0 + x, Y0 + y, want]);
+        if (cur !== want) out.push([X0 + x, Y0 + y, want]);
       }
       premSkipped = skipped;
-      return out;
+      if (chk === 'off') return out;
+      let par = chk === 'auto' ? (votes[1] > votes[0] ? 1 : 0) : +chk;
+      if (chk === 'auto') log(`Template checkerboard: parity ${par} (already correct ${votes[0]}/${votes[1]})`);
+      return out.filter(([X, Y, c]) => c === 0 || ((X + Y) & 1) === par);
     }
 
     let running = false, stopFlag = false;
@@ -740,7 +757,9 @@
             tpl = await buildTemplate(data, meta); S.tplData = data; S.tplMeta = meta;
             if (place) { S.tl = place; tlIn.value = fmt(...place); }
             save(); draw();
+            const erN = tpl.idx.reduce((n, v) => n + (v === 0), 0);
             log(`Template ${tpl.w}×${tpl.h} loaded` + (place ? ` at ${fmt(...place)}.` : '.') +
+              (erN ? `\n${erN} cells to erase with Transparent (magenta in the preview).` : '') +
               (meta && meta.unlocked ? '\n⚠ Palette "unlocked": the colors depend on the account, export the template with "all".' : ''));
           } catch (e) {
             file.value = '';
@@ -761,6 +780,13 @@
       } });
       prem.checked = S.premium;
 
+      const tplChk = el('select', { 'aria-label': 'Template checkerboard', onchange: () => { S.tplChecker = tplChk.value; save(); } },
+        el('option', { value: 'off' }, 'Checkerboard: off (whole template)'),
+        el('option', { value: 'auto' }, 'Checkerboard: auto parity'),
+        el('option', { value: '0' }, 'Checkerboard: parity 0 (x+y even)'),
+        el('option', { value: '1' }, 'Checkerboard: parity 1 (x+y odd)'));
+      tplChk.value = S.tplChecker || 'off';
+
       const template = el('div', {},
         el('div', { class: 'row' }, file),
         el('div', { class: 'row' }, el('button', { onclick: pick('tl', tlIn) }, '⊕ T-L'), tlIn),
@@ -768,12 +794,13 @@
           el('button', { onclick: nudge(0, -1) }, '↑'), el('button', { onclick: nudge(0, 1) }, '↓'), el('span', {}, 'nudge')),
         el('div', { class: 'row' }, el('span', {}, 'Opacity'), op),
         el('label', { class: 'row' }, prem, 'Use premium colors (★)'),
+        el('div', { class: 'row' }, tplChk),
       );
 
       const templateFilter = el('select', { 'aria-label': 'Template color', onchange: () => {
         S.templateColor = templateFilter.value;
         save();
-      } }, el('option', { value: '' }, 'All colors'));
+      } }, el('option', { value: '' }, 'All colors'), el('option', { value: '0' }, 'Transparent (erase)'));
       for (const c of PALETTE) templateFilter.append(el('option', { value: c.id }, (c.premium ? '★ ' : '') + c.name));
       templateFilter.value = S.templateColor;
       const filterRow = el('label', { class: 'row' }, el('span', { class: 'filter-label' }, 'Color'), templateFilter);

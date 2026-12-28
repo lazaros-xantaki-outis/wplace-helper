@@ -3,6 +3,8 @@
 A browser extension and userscript for [wplace.live](https://wplace.live) that places **pending** pixels:
 
 - **Template**: load an image (and set its top-left point) or a `.wplace` file, which also keeps the position and is read the way wplace.live reads it (same scaling, same color matching). Only missing or wrong pixels are placed.
+  - **Checkerboard in a template**: under *Use premium colors* choose *Checkerboard: auto parity*, *parity 0* or *parity 1* to place only every other pixel of the template (cells where x+y is even or odd). *Auto* continues the parity that already has more correct pixels. Cells to erase are always kept.
+  - **Erase with Transparent**: add `"transparentRgb": [r, g, b]` to a `.wplace` file and every image pixel of exactly that color becomes a cell to erase (palette color 0, magenta in the preview). Only painted cells are erased. The color filter has *Transparent (erase)*.
 - **Checkerboard**: fills an area (points A–B) with a checkerboard in a color of your choice, picking the parity automatically.
 
 You press **Paint** yourself to submit them.
