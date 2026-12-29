@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Wplace Helper (checkerboard + template)
 // @namespace    https://github.com/lazaros-xantaki-outis
-// @version      0.3.12
+// @version      0.3.13
 // @description  Places pending pixels on wplace.live: a checkerboard in a color of your choice, or a template from an image. You press Paint to submit them.
 // @author       lazaros-xantaki-outis
 // @match        https://wplace.live/*
@@ -598,8 +598,19 @@
           const btn = colorButton(col);
           if (!btn) { warns.push(`Color ${col.name} not found (is Paint open?)`); continue; }
           if (btn.disabled) { warns.push(`${col.name} is locked`); continue; }
-          btn.click();
-          await sleep(150);
+          // the palette marks the chosen color with aria-pressed: if it is already chosen, leave it;
+          // otherwise click it and check, so a failed choice never paints in the previous color
+          const pressed = () => btn.getAttribute('aria-pressed') === 'true';
+          if (btn.hasAttribute('aria-pressed') && pressed()) {
+            // already selected (e.g. by you)
+          } else {
+            btn.click();
+            await sleep(150);
+            if (btn.hasAttribute('aria-pressed') && !pressed()) {
+              warns.push(`Could not select ${col.name}: choose it yourself in the palette and press Place again`);
+              continue;
+            }
+          }
           pts.sort((p, q) => p[1] - q[1] || p[0] - q[0]);
           for (const [x, y] of pts) {
             if (done >= limit || stopFlag) break;
